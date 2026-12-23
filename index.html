@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>JARVIS</title>
+<style>
+:root{--bg:#06121c;--hud:#59d8ff;--warm:#ffb547;--text:#d8eef8;--line:#1c3b4f}
+*{box-sizing:border-box}
+body{margin:0;height:100dvh;background:radial-gradient(circle at 50% 45%,#0d2a3d,var(--bg) 65%);color:var(--text);font:16px "Segoe UI",system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;overflow:hidden;transition:filter .8s}
+body.acik{filter:brightness(1.9)} body.kapali{filter:brightness(.35)}
+canvas{width:min(80vw,55vh);height:min(80vw,55vh);cursor:pointer}
+#saat{position:fixed;top:16px;right:20px;text-align:right;font-size:28px;font-weight:300}
+#saat small{display:block;font-size:13px;opacity:.7}
+#durum{color:var(--hud)}
+#yazi{width:min(90vw,640px);min-height:3em;max-height:20vh;overflow:auto;text-align:center;white-space:pre-line}
+button,input,select{font:inherit;color:var(--text);background:#0b2030;border:1px solid var(--line);border-radius:6px;padding:8px 12px}
+button{cursor:pointer;border-color:var(--hud)}
+#ayarBtn{position:fixed;top:16px;left:20px}
+.alt{display:flex;gap:8px;width:min(90vw,520px)} .alt input{flex:1;min-width:0}
+dialog{background:#081a27;color:var(--text);border:1px solid var(--hud);border-radius:10px;width:min(92vw,460px)}
+dialog label{display:block;margin:8px 0;font-size:14px} dialog input,dialog select{display:block;width:100%}
+</style>
+</head>
+<body>
+<button id="ayarBtn">Ayarlar</button>
+<div id="saat"></div>
+<canvas id="hud" width="600" height="600" title="Konuşmayı kesmek için tıkla"></canvas>
+<div id="durum">Başlamak için "Dinlemeyi başlat"a bas</div>
+<div id="yazi"></div>
+<div class="alt">
+  <button id="basla">Dinlemeyi başlat</button>
+  <input id="elle" placeholder="Ya da yaz, Enter'a bas">
+</div>
+<dialog id="panel">
+<form method="dialog">
+  <label>Sana nasıl hitap edeyim?<input name="ad" placeholder="Patron"></label>
+  <label>Şehir (hava durumu)<input name="sehir" placeholder="İstanbul"></label>
+  <label>Beyin<select name="beyin"><option value="claude">Claude</option><option value="openai">OpenAI</option></select></label>
+  <label>Claude API anahtarı<input type="password" name="claudeKey"></label>
+  <label>Claude modeli<input name="claudeModel" placeholder="claude-haiku-5-5"></label>
+  <label>OpenAI API anahtarı<input type="password" name="openaiKey"></label>
+  <label>OpenAI modeli<input name="openaiModel" placeholder="gpt-6-luna"></label>
+  <label>ElevenLabs API anahtarı<input type="password" name="elKey"></label>
+  <label>ElevenLabs ses ID<input name="sesId"></label>
+  <label>Haber RSS adresi<input name="rss" placeholder="https://www.trthaber.com/sondakika.rss"></label>
+  <button value="kaydet">Kaydet</button> <button value="sil" type="submit">Anahtarları sil</button>
+</form>
+</dialog>
+<script>
+const $=id=>document.getElementById(id);
+let ayar={};
+try{ayar=JSON.parse(localStorage.getItem('jarvis')||'{}')}catch(e){}
+const al=(k,v)=>ayar[k]||v;
+const ad=()=>al('ad','Patron');
+const form=$('panel').querySelector('form');
+
+$('ayarBtn').onclick=()=>{for(const el of form.elements) if(el.name) el.value=ayar[el.name]||(el.name==='beyin'?'claude':'');$('panel').showModal()};
+$('panel').onclose=()=>{
+  const v=$('panel').returnValue;
+  if(v==='kaydet') for(const el of form.elements){if(el.name) ayar[el.name]=el.value.trim()}
+  else if(v==='sil'){delete ayar.claudeKey;delete ayar.openaiKey;delete ayar.elKey}
+  else return;
+  localStorage.setItem('jarvis',JSON.stringify(ayar));
+  $('panel').returnValue='';
+};
+
+setInterval(()=>{const d=new Date();$('saat').innerHTML=d.toLocaleTimeString('tr-TR')+'<small>'+d.toLocaleDateString('tr-TR',{weekday:'long',day:'numeric',month:'long',year:'numeric'})+'</small>'},500);
+
+/* ---------- HUD ---------- */
+const ctx=$('hud').getContext('2d');
+let mesgul=false,konusuyor=false,analiz=null,audioCtx=null;
+const veri=new Uint8Array(128);
+function ciz(t){
+  t/=1000;ctx.clearRect(0,0,600,600);ctx.save();ctx.translate(300,300);
+  const nefes=1+Math.sin(t*1.6)*.035;
+  const renk=konusuyor?'#ffb547':'#59d8ff';
+  ctx.strokeStyle=ctx.fillStyle=renk;ctx.shadowColor=renk;ctx.shadowBlur=18;
+  if(analiz) analiz.getByteTimeDomainData(veri);
+  ctx.beginPath();
+  for(let i=0;i<=128;i++){
+    const a=i/128*Math.PI*2,j=i%128;
+    let dalga=0;
+    if(konusuyor) dalga=analiz?(veri[j]-128)*.8:Math.sin(a*9+t*12)*Math.sin(a*4-t*7)*28;
+    const r=170*nefes+dalga;
+    ctx.lineTo(Math.cos(a)*r,Math.sin(a)*r);
+  }
+  ctx.lineWidth=4;ctx.stroke();
+  [[220,1,.3,2],[245,3,-.18,8],[120,2,.9,3]].forEach(([r,n,hiz,w])=>{
+    for(let i=0;i<n;i++){const b=t*hiz*(mesgul?4:1)+i*Math.PI*2/n;ctx.beginPath();ctx.arc(0,0,r*nefes,b,b+4/n);ctx.lineWidth=w;ctx.stroke()}
+  });
+  ctx.font='300 44px Segoe UI,sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText('JARVIS',0,0);
+  ctx.restore();requestAnimationFrame(ciz);
+}
+requestAnimationFrame(ciz);
+
+/* ---------- Dinleme ---------- */
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+let tanima=null,acik=false,bekleme=0;
+const sade=s=>s.toLocaleLowerCase('tr-TR').replace(/ı/g,'i');
+const UYANMA=/(^|\s)(jar|car|cer|çar|çer|jer|yar)\s?v[iu][szş](['’]\S*)?[,.!?]?(?=\s|$)/;
+function duyuldu(ham){
+  const m=sade(ham).match(UYANMA);
+  if(m){
+    const komut=ham.slice(m.index+m[0].length).trim()||ham.slice(0,m.index).trim();
+    if(komut) isle(komut);
+    else{bekleme=Date.now()+15000;soyle('Efendim, '+ad()+'?')}
+  }else if(Date.now()<bekleme) isle(ham);
+}
+function dinle(){
+  if(!acik||mesgul||!tanima) return;
+  try{tanima.start()}catch(e){}
+  $('durum').textContent='Dinliyorum. "Jarvis" de.';
+}
+if(SR){
+  tanima=new SR();tanima.lang='tr-TR';tanima.continuous=true;tanima.interimResults=true;
+  let zaman=0;
+  tanima.onresult=e=>{
+    if(mesgul) return;
+    const ham=Array.from(e.results).map(r=>r[0].transcript).join(' ').trim();
+    $('yazi').textContent=ham;
+    clearTimeout(zaman);
+    zaman=setTimeout(()=>{if(mesgul) return;tanima.abort();duyuldu(ham)},1500);
+  };
+  tanima.onerror=e=>{
+    if(['not-allowed','service-not-allowed','audio-capture'].includes(e.error)){
+      acik=false;$('basla').textContent='Dinlemeyi başlat';
+      $('durum').textContent='Mikrofona erişemiyorum. Safari’de mikrofon iznini ve Dikte ayarını kontrol et.';
+    }
+  };
+  tanima.onend=()=>setTimeout(dinle,300);
+}else $('durum').textContent='Bu tarayıcı konuşma tanımıyor. iPad’de Safari ile aç.';
+
+$('basla').onclick=()=>{
+  sesMotoru();
+  if(!tanima) return;
+  acik=!acik;$('basla').textContent=acik?'Dinlemeyi durdur':'Dinlemeyi başlat';
+  if(acik) dinle(); else{tanima.abort();$('durum').textContent='Dinleme kapalı'}
+};
+$('elle').onkeydown=e=>{if(e.key==='Enter'&&e.target.value.trim()&&!mesgul){sesMotoru();isle(e.target.value.trim());e.target.value=''}};
+
+/* ---------- Konuşma ---------- */
+let kaynak=null,bitir=null,kilitAcik=false;
+function sesMotoru(){
+  audioCtx=audioCtx||new (window.AudioContext||window.webkitAudioContext)();audioCtx.resume();
+  if(!kilitAcik){kilitAcik=true;speechSynthesis.speak(new SpeechSynthesisUtterance(' '))}
+}
+async function soyle(metin){
+  mesgul=true;bekleme=Math.max(bekleme,0);
+  if(tanima) tanima.abort();
+  $('yazi').textContent=metin;$('durum').textContent='Konuşuyorum';
+  try{
+    if(!ayar.elKey||!ayar.sesId) throw 0;
+    const r=await fetch('https://api.elevenlabs.io/v1/text-to-speech/'+encodeURIComponent(ayar.sesId),{method:'POST',headers:{'xi-api-key':ayar.elKey,'Content-Type':'application/json'},body:JSON.stringify({text:metin,model_id:'eleven_flash_v2_5',language_code:'tr'})});
+    if(!r.ok) throw 0;
+    const ses=await r.arrayBuffer();
+    sesMotoru();
+    const tampon=await audioCtx.decodeAudioData(ses);
+    analiz=audioCtx.createAnalyser();analiz.fftSize=256;
+    kaynak=audioCtx.createBufferSource();kaynak.buffer=tampon;
+    kaynak.connect(analiz);analiz.connect(audioCtx.destination);
+    await new Promise(tamam=>{bitir=tamam;kaynak.onended=tamam;konusuyor=true;kaynak.start()});
+  }catch(e){
+    analiz=null;
+    if(ayar.elKey) $('durum').textContent='ElevenLabs çalışmadı, tarayıcı sesi kullanılıyor';
+    for(const cumle of metin.split(/(?<=[.!?])\s+|\n/)){
+      if(!mesgul) break;
+      await new Promise(tamam=>{
+        const u=new SpeechSynthesisUtterance(cumle);u.lang='tr-TR';
+        u.voice=speechSynthesis.getVoices().find(v=>v.lang.startsWith('tr'))||null;
+        bitir=tamam;u.onend=u.onerror=tamam;konusuyor=true;speechSynthesis.speak(u);
+      });
+    }
+  }
+  konusuyor=false;mesgul=false;analiz=null;
+  if(bekleme) bekleme=Date.now()<bekleme?Date.now()+10000:0;
+  dinle();
+}
+$('hud').onclick=()=>{if(!konusuyor) return;mesgul=false;if(kaynak) try{kaynak.stop()}catch(e){}speechSynthesis.cancel();if(bitir) bitir()};
+
+/* ---------- Komutlar ---------- */
+async function json(url,secenek){
+  const r=await fetch(url,secenek),d=await r.json().catch(()=>({}));
+  if(!r.ok) throw new Error(r.status+' '+(d.error?.message||''));
+  return d;
+}
+const sayi=n=>n.toLocaleString('tr-TR',{maximumFractionDigits:2});
+
+async function hava(){
+  const sehir=al('sehir','İstanbul');
+  const g=await json('https://geocoding-api.open-meteo.com/v1/search?count=1&language=tr&name='+encodeURIComponent(sehir));
+  if(!g.results) return sehir+' diye bir yer bulamadım, '+ad()+'.';
+  const {latitude,longitude,name}=g.results[0];
+  const c=(await json(`https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m&timezone=auto`)).current;
+  const k=c.weather_code;
+  const gok=k===0?'açık':k<=3?'parçalı bulutlu':k<=48?'sisli':k<=67?'yağmurlu':k<=77?'karlı':k<=82?'sağanak yağışlı':k<=86?'kar sağanaklı':'fırtınalı';
+  return `${ad()}, ${name} şu an ${Math.round(c.temperature_2m)} derece ve ${gok}. Hissedilen ${Math.round(c.apparent_temperature)}, rüzgâr saatte ${Math.round(c.wind_speed_10m)} kilometre.`;
+}
+async function piyasa(s){
+  const parca=[],hepsi=/piyasa|döviz|\bkur/.test(s);
+  if(hepsi||/dolar/.test(s)) parca.push('Dolar '+sayi((await json('https://api.frankfurter.dev/v1/latest?base=USD&symbols=TRY')).rates.TRY)+' lira.');
+  if(hepsi||/euro|avro|yuro/.test(s)) parca.push('Euro '+sayi((await json('https://api.frankfurter.dev/v1/latest?base=EUR&symbols=TRY')).rates.TRY)+' lira.');
+  if(hepsi||/bit ?(co|ko)in/.test(s)){
+    const b=(await json('https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd,try')).bitcoin;
+    parca.push(`Bitcoin ${sayi(b.usd)} dolar, yani ${sayi(b.try)} lira.`);
+  }
+  if(/dolar|euro|avro|yuro/.test(s)||hepsi) parca.push('Döviz, günlük referans kurudur.');
+  return ad()+', '+parca.join(' ');
+}
+async function haber(){
+  const rss=al('rss','https://www.trthaber.com/sondakika.rss');
+  const d=await json('https://api.rss2json.com/v1/api.json?rss_url='+encodeURIComponent(rss));
+  if(!d.items?.length) throw new Error('haber akışı boş');
+  return 'Günün başlıkları, '+ad()+':\n'+d.items.slice(0,5).map(x=>x.title.replace(/[.\s]+$/,'')+'.').join('\n');
+}
+
+let gecmis=[];
+async function beyin(komut){
+  const claude=al('beyin','claude')==='claude';
+  const key=claude?ayar.claudeKey:ayar.openaiKey;
+  if(!key) return 'Beynim henüz takılı değil, '+ad()+'. Ayarlardan API anahtarını gir.';
+  const sistem=`Sen JARVIS adlı sesli asistansın. Türkçe konuş. Kullanıcıya "${ad()}" diye hitap et. En fazla iki üç kısa cümle, ince esprili ol. Yanıtın sesli okunacak: liste, emoji, markdown kullanma. İnternete erişimin yok; güncel bilgi uydurma. Bugün ${new Date().toLocaleString('tr-TR')}.`;
+  const mesajlar=[...gecmis,{role:'user',content:komut}];
+  let cevap;
+  if(claude){
+    const d=await json('https://api.anthropic.com/v1/messages',{method:'POST',headers:{'x-api-key':key,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true','Content-Type':'application/json'},body:JSON.stringify({model:al('claudeModel','claude-haiku-5-5'),max_tokens:1500,system:sistem,messages:mesajlar})});
+    cevap=d.content.filter(x=>x.type==='text').map(x=>x.text).join(' ');
+  }else{
+    const d=await json('https://api.openai.com/v1/chat/completions',{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify({model:al('openaiModel','gpt-6-luna'),max_completion_tokens:1500,messages:[{role:'system',content:sistem},...mesajlar]})});
+    cevap=d.choices[0].message.content;
+  }
+  if(!cevap) return 'Bu sefer söyleyecek söz bulamadım, '+ad()+'.';
+  gecmis=[...mesajlar,{role:'assistant',content:cevap}].slice(-8);
+  return cevap;
+}
+
+async function isle(komut){
+  mesgul=true;bekleme=0;
+  if(tanima) tanima.abort();
+  $('yazi').textContent='“'+komut+'”';$('durum').textContent='Düşünüyorum';
+  const s=sade(komut);
+  let cevap;
+  try{
+    if(/işik|lamba/.test(s)&&/kapat|söndür/.test(s)){document.body.className='kapali';cevap='Işıklar kapandı, '+ad()+'. Romantik bir hava oldu.'}
+    else if(/işik|lamba/.test(s)&&/(^|\s)(aç|yak)/.test(s)){document.body.className='acik';cevap='Aydınlandık, '+ad()+'.'}
+    else if(/hava (durumu|nasil)|havalar|kaç derece/.test(s)) cevap=await hava();
+    else if(/dolar|euro|avro|yuro|bit ?(co|ko)in|döviz|piyasa|\bkur(u|lar)/.test(s)) cevap=await piyasa(s);
+    else if(/haber|manşet|gündem/.test(s)) cevap=await haber();
+    else cevap=await beyin(komut);
+  }catch(e){cevap='Bir aksilik oldu, '+ad()+'. Ayrıntı ekranda.';await soyle(cevap);$('yazi').textContent=cevap+'\n'+e.message;return}
+  soyle(cevap);
+}
+</script>
+</body>
+</html>
